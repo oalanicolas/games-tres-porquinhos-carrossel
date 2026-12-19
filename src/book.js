@@ -12,6 +12,7 @@ export const H = 2.78;
 export const ESPESSURA = 0.34;
 const PX_L = 1400; const PX_A = 1276;
 const CEU_FRACAO = 0.43;
+const ESCALA_FOLHA = (typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches) || Math.min(innerWidth, innerHeight) < 650 ? 0.625 : 0.75;
 
 // Céus: o dia passa de cena em cena. Cada faixa é [cor, cor da listra]; do alto para baixo.
 export const CEUS = [
@@ -91,7 +92,12 @@ function quebraLinhas(ctx, texto, largura) {
   for (const p of texto.split(/\s+/)) { const t = linha ? `${linha} ${p}` : p; if (ctx.measureText(t).width > largura && linha) { out.push(linha); linha = p; } else linha = t; }
   if (linha) out.push(linha); return out;
 }
-function novaFolha() { const c = document.createElement('canvas'); c.width = PX_L; c.height = PX_A; return c; }
+function novaFolha(escala = ESCALA_FOLHA) {
+  const c = document.createElement('canvas');
+  c.width = Math.round(PX_L * escala); c.height = Math.round(PX_A * escala);
+  if (escala !== 1) c.getContext('2d').scale(escala, escala);
+  return c;
+}
 function texturaDe(canvas, aniso) {
   const t = new THREE.CanvasTexture(canvas); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = aniso; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; return t;
 }
@@ -185,25 +191,26 @@ function pintaContracapa() {
   ctx.textAlign = 'center'; ctx.fillStyle = COR_OURO; ctx.font = 'italic 500 62px "Fraunces Variable"'; ctx.fillText('A casa que o vento não leva.', PX_L / 2, PX_A / 2); ctx.textAlign = 'left';
   return c;
 }
-function madeira() {
-  const s = 2048; const c = document.createElement('canvas'); c.width = c.height = s; const ctx = c.getContext('2d'); const r = rng(21);
-  ctx.fillStyle = '#7a4522'; ctx.fillRect(0, 0, s, s);
-  const tabuas = 5; const h = s / tabuas;
+function madeira(aniso = 4) {
+  const s = 1024; const S = 2048; const c = document.createElement('canvas'); c.width = c.height = s; const ctx = c.getContext('2d'); const r = rng(21);
+  ctx.scale(s / S, s / S);
+  ctx.fillStyle = '#7a4522'; ctx.fillRect(0, 0, S, S);
+  const tabuas = 5; const h = S / tabuas;
   for (let t = 0; t < tabuas; t++) {
-    const y0 = t * h; ctx.fillStyle = shade('#7f4a26', (r() - 0.5) * 0.05); ctx.fillRect(0, y0, s, h);
+    const y0 = t * h; ctx.fillStyle = shade('#7f4a26', (r() - 0.5) * 0.05); ctx.fillRect(0, y0, S, h);
     for (let i = 0; i < 90; i++) {
       const y = y0 + r() * h; ctx.strokeStyle = r() > 0.55 ? `rgba(50,22,6,${0.08 + r() * 0.24})` : `rgba(190,120,70,${0.04 + r() * 0.12})`; ctx.lineWidth = 0.8 + r() * 3.4;
       const f = 0.002 + r() * 0.004, a = 4 + r() * 12, ph = r() * 7;
-      ctx.beginPath(); for (let x = 0; x <= s; x += 16) { const yy = y + Math.sin((x / s) * TAU * Math.round(f * 500) + ph) * a; if (x === 0) ctx.moveTo(x, yy); else ctx.lineTo(x, yy); } ctx.stroke();
+      ctx.beginPath(); for (let x = 0; x <= S; x += 16) { const yy = y + Math.sin((x / S) * TAU * Math.round(f * 500) + ph) * a; if (x === 0) ctx.moveTo(x, yy); else ctx.lineTo(x, yy); } ctx.stroke();
     }
-    ctx.fillStyle = 'rgba(30,12,2,.55)'; ctx.fillRect(0, y0, s, 3);
+    ctx.fillStyle = 'rgba(30,12,2,.55)'; ctx.fillRect(0, y0, S, 3);
   }
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(5, 5); t.anisotropy = 16; return t;
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(5, 5); t.anisotropy = Math.min(4, aniso); return t;
 }
 
 // ---- mesa ------------------------------------------------------------------------------------------
-export function criaMesa(scene) {
-  const mesa = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), new THREE.MeshLambertMaterial({ map: madeira() }));
+export function criaMesa(scene, aniso = 4) {
+  const mesa = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), new THREE.MeshLambertMaterial({ map: madeira(aniso) }));
   mesa.rotation.x = -Math.PI / 2; mesa.receiveShadow = true; scene.add(mesa);
   return mesa;
 }
@@ -216,6 +223,7 @@ export class Livro {
     this.paredes = []; this.cunhas = []; this.paginas = []; this.aniso = aniso;
     this.abertura = 0; this.stats = { pieces: 0, draws: 0, triangles: 0 };
     this.larguraFoco = CUNHA; this.alvos = [];
+    this._focoCache = NaN; this._larguraCache = NaN; this._aberturaCache = NaN;
     this.focar(0);
     this._construirParedes();
     this._construirCunhas();
@@ -225,7 +233,7 @@ export class Livro {
     const borda = new THREE.MeshLambertMaterial({ color: '#fff4dc' });
     const capa = new THREE.MeshLambertMaterial({ color: COR_CAPA });
     this.fimTexto = []; this.sobraTitulo = [];
-    const medicao = novaFolha();
+    const medicao = novaFolha(1);
     for (let k = 0; k <= N; k++) {
       const pivo = new THREE.Group(); this.anel.add(pivo);
       const ehCapa = k === 0 || k === N;
@@ -234,7 +242,7 @@ export class Livro {
       let frente, tras;
       // +z: parede direita da cena k-1; -z: parede esquerda da cena k
       if (k === 0) { frente = null; } else frente = this._pagina(k - 1, () => pintaLegenda(k - 1));
-      if (k === N) { tras = this._pagina(null, pintaContracapa); } else {
+      if (k === N) { tras = this._pagina(N, pintaContracapa); } else {
         const medida = pintaTexto(k, medicao, true); this.fimTexto[k] = medida.fimTexto; this.sobraTitulo[k] = medida.sobraTitulo;
         tras = this._pagina(k, () => pintaTexto(k).canvas);
       }
@@ -283,9 +291,13 @@ export class Livro {
   }
   _atualizarTexturas(giro, aberto) {
     const indice = giro / CUNHA;
+    const raioTex = ESCALA_FOLHA < 0.7 ? 1.4 : 2.1;
     for (const pagina of this.paginas) {
-      // Uma página extra de cada lado prepara o giro antes de entrar no enquadramento.
-      pagina.necessaria = pagina.cena === null || (this.abertura > 0 && (aberto ? Math.abs(pagina.cena - indice) <= 3.7 : pagina.cena <= 3));
+      // No celular mantém a página atual + vizinhas imediatas; no desktop guarda 1 página extra de cada lado.
+      const ehContracapa = pagina.cena === N;
+      pagina.necessaria = ehContracapa
+        ? (this.abertura === 0 || (aberto && indice >= N - 2.1))
+        : (this.abertura > 0 && (aberto ? Math.abs(pagina.cena - indice) <= raioTex : pagina.cena <= 2.1));
       const material = pagina.material;
       if (!pagina.necessaria && material.map) {
         const textura = material.map;
@@ -328,9 +340,21 @@ export class Livro {
   }
   aplicarCapa(arte) {
     this.materialCapa.map = texturaDe(pintaCapa(arte), this.aniso); this.materialCapa.color.set('#ffffff'); this.materialCapa.needsUpdate = true;
+    if (arte) arte.width = arte.height = 1;
+  }
+  /** Guarda quais malhas de cada cena projetam sombra, para desligar sombra nas vizinhas de lado. */
+  prepararSombras() {
+    for (const c of this.cunhas) {
+      const lista = [];
+      c.conteudo.traverse((o) => { if (o.isMesh && o.castShadow) lista.push(o); });
+      c.sombras = lista; c.comSombra = true;
+    }
   }
   /** o: 0 fechado, 1 aberto em estrela. */
   definirAbertura(o) {
+    const mesmo = o === this._aberturaCache && !this._focoMudou;
+    if (mesmo) return;
+    this._aberturaCache = o; this._focoMudou = false;
     this.abertura = o;
     const easeIO = (t) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
     const angulos = [];
@@ -366,6 +390,8 @@ export class Livro {
    * As vizinhas mantêm 45° e o fim não encosta no começo porque as distantes nem são desenhadas.
    */
   focar(idx) {
+    if (idx === this._focoCache && this.larguraFoco === this._larguraCache) return;
+    this._focoCache = idx; this._larguraCache = this.larguraFoco; this._focoMudou = true;
     const largura = (j) => { const p = THREE.MathUtils.smoothstep(1 - Math.abs(j - idx), 0, 1); return CUNHA + (this.larguraFoco - CUNHA) * p; };
     const u = (x) => { if (x <= 0) return x * largura(0); let s = 0; const f = Math.floor(x); for (let j = 0; j < f; j++) s += largura(j); return s + (x - f) * largura(f); };
     const centro = u(idx + 0.5);
@@ -392,7 +418,15 @@ export class Livro {
    */
   cullPorGiro(giro, aberto) {
     const idx = giro / CUNHA;
-    for (const c of this.cunhas) c.g.visible = c.g.visible && (aberto ? Math.abs(c.j - idx) <= 2.7 : c.j <= 2);
+    for (const c of this.cunhas) {
+      const aE = this.paredes[c.j].angulo, aD = this.paredes[c.j + 1].angulo;
+      const metade = (aE - aD) / 2;
+      c.g.visible = metade > 0.05 && (aberto ? Math.abs(c.j - idx) <= 1.75 : c.j <= 2);
+      if (c.sombras) {
+        const sombra = c.g.visible && (!aberto || Math.abs(c.j - idx) < 1.15);
+        if (c.comSombra !== sombra) { c.comSombra = sombra; for (const m of c.sombras) m.castShadow = sombra; }
+      }
+    }
     this.paredes.forEach((p, k) => {
       // A capa é grossa e a 45° da página vizinha: o canto dela fura a dobra da cena seguinte, por isso só aparece quando a cena dela está à vista.
       const capaLonge = (k === 0 && idx >= 0.85) || (k === N && idx <= N - 2 + 0.15);

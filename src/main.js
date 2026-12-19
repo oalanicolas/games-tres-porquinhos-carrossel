@@ -17,12 +17,14 @@ const clamp = THREE.MathUtils.clamp;
 
 // ---- palco ----------------------------------------------------------------------------------------
 const canvas = $('palco');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: qs.has('qa') });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+const movel = matchMedia('(pointer: coarse)').matches || Math.min(innerWidth, innerHeight) < 650;
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: !(movel && devicePixelRatio >= 2), powerPreference: 'default', preserveDrawingBuffer: qs.has('qa') });
+renderer.setPixelRatio(Math.min(devicePixelRatio, movel ? 1.5 : 1.75));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.NoToneMapping;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.shadowMap.autoUpdate = false;
 
 const scene = new THREE.Scene();
 const FUNDO = new THREE.Color('#71472a');
@@ -36,14 +38,16 @@ const sol = new THREE.DirectionalLight('#fff8ef', 1.75);
 sol.position.set(-4.2, 6.4, 7.2);
 sol.target.position.set(0, 1.2, 0);
 sol.castShadow = true;
-sol.shadow.mapSize.set(4096, 4096);
-Object.assign(sol.shadow.camera, { left: -5.4, right: 5.4, top: 5.4, bottom: -5.4, near: 1, far: 24 });
+const mapaSombra = movel ? 1024 : 1536;
+sol.shadow.mapSize.set(mapaSombra, mapaSombra);
+Object.assign(sol.shadow.camera, { left: -4.4, right: 4.4, top: 4.4, bottom: -4.4, near: 1, far: 24 });
 sol.shadow.bias = -0.0005;
 sol.shadow.normalBias = 0.006;
-sol.shadow.radius = 9;
+sol.shadow.radius = movel ? 3 : 4;
 scene.add(sol, sol.target);
 
-criaMesa(scene);
+const anisoMax = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+criaMesa(scene, anisoMax);
 
 // ---- estado ---------------------------------------------------------------------------------------
 const estado = {
@@ -72,6 +76,7 @@ canvas.addEventListener('webglcontextlost', (evento) => {
 });
 canvas.addEventListener('webglcontextrestored', () => {
   contextoPerdido = false;
+  marcarSujo(true);
   audio.pausarGrafico(false);
   if (interacao.pendente && interacao.autorizado && interacao.fase === 'pronto') interacao.captar();
 });
@@ -89,6 +94,8 @@ const camCapa = { pos: new THREE.Vector3(), alvo: new THREE.Vector3() };
 const camAberto = { pos: new THREE.Vector3(), alvo: new THREE.Vector3() };
 function enquadrar() {
   const w = innerWidth; const h = innerHeight; const asp = w / h;
+  const compacto = matchMedia('(pointer: coarse)').matches || Math.min(w, h) < 650;
+  renderer.setPixelRatio(Math.min(devicePixelRatio, compacto ? 1.5 : 1.75));
   renderer.setSize(w, h, false); camera.aspect = asp;
   camera.fov = 30; camera.updateProjectionMatrix();
   const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
@@ -107,6 +114,8 @@ function enquadrar() {
   const k = paisagem ? 1 : Math.max(1, 1.05 / asp);
   camCapa.pos.set(paisagem ? 0.1 : 0.02, 8.1 * k, 6.9 * k);
   camCapa.alvo.set(paisagem ? 0.25 : 0.0, 0.0, paisagem ? 1.3 : -0.25);
+  atuacao?.invalidar();
+  marcarSujo(true);
 }
 addEventListener('resize', enquadrar);
 for (const ev of ['pointerdown', 'keydown']) addEventListener(ev, () => audio.destravar(), { once: true });
@@ -352,6 +361,8 @@ function alternarLeitura(ativa = !estado.lendo) {
   $('pagina-texto').tabIndex = ativa ? 0 : -1;
   if (ativa) {
     interacao.cancelar();
+  } else {
+    marcarSujo(true);
   }
   atualizarBotaoNarrar(); atualizarUI();
   $(ativa ? 'pagina-texto' : 'ler').focus({ preventScroll: true });
@@ -445,18 +456,36 @@ function cancelarArrasto() {
 for (const evento of ['pointercancel', 'lostpointercapture']) canvas.addEventListener(evento, cancelarArrasto);
 addEventListener('blur', cancelarArrasto);
 // Ao reaparecer depois de páginas viradas só na voz, o livro já está na página certa, sem girar várias de uma vez.
-document.addEventListener('visibilitychange', () => { if (!document.hidden && estado.modo === 'aberto' && Math.abs(estado.giro - estado.giroAlvo) > CUNHA * 1.5) estado.giro = estado.giroAlvo; });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) {
+    if (estado.modo === 'aberto' && Math.abs(estado.giro - estado.giroAlvo) > CUNHA * 1.5) estado.giro = estado.giroAlvo;
+    ultimo = performance.now();
+    marcarSujo(true);
+  }
+});
 
 // ---- laço -------------------------------------------------------------------------------------------
 let ultimo = performance.now(); let relogio = 0;
+let sujo = true; let ultimoRender = 0; let contadorSombra = 0;
+function marcarSujo(comSombra = false) { sujo = true; if (comSombra) renderer.shadowMap.needsUpdate = true; }
 const atuacao = new Atuacao({ raiz: $('baloes'), camera, canvas: renderer.domElement, audio, cenas: () => cenas });
 const quadros = { n: 0, soma: 0 };
+function emAtividade() {
+  if (estado.modo === 'abrindo' || estado.modo === 'fechando' || estado.arrastando) return true;
+  if (Math.abs(estado.giroAlvo - estado.giro) > 0.0005) return true;
+  if (leitura.segue || interacao.pendente || atuacao.baloes.size > 0) return true;
+  if (!reduzido && estado.modo === 'aberto' && estado.mouse.distanceToSquared(estado.mouseS) > 1e-5) return true;
+  const ativa = cenas[estado.indice];
+  if (ativa?.linha.playing) return true;
+  return false;
+}
 function passo(dt) {
   relogio += dt;
   if (estado.modo === 'abrindo') { estado.tAbrir = Math.min(1, estado.tAbrir + dt / DUR_ABRIR); if (estado.tAbrir >= 1) { estado.modo = 'aberto'; } } else if (estado.modo === 'fechando') {
     if (Math.abs(estado.giro) < 0.01) { estado.tAbrir = Math.max(0, estado.tAbrir - dt / (DUR_ABRIR * 0.8)); if (estado.tAbrir <= 0) {
       estado.modo = 'capa';
       document.body.classList.remove('fechando');
+      marcarSujo(true);
       if (recomecarAoFechar) { recomecarAoFechar = false; estado.tocouAcao.clear(); cenas.forEach((c) => { c.linha.desancorar(); c.linha.reset(); }); atualizarUI(); }
     } }
   }
@@ -479,30 +508,43 @@ function passo(dt) {
   // no celular em pé a câmera recua: a névoa recua junto para não apagar o livro
   scene.fog.near = Math.max(13, camera.position.distanceTo(alvoAtual) + 2.4); scene.fog.far = scene.fog.near + 13;
   livro.cullPorGiro(estado.giro, estado.tAbrir > 0.98);
-  // só a cena em foco e as vizinhas animam
+  // só a cena em foco e as vizinhas visíveis animam
   atuacao.desfazer();
   interacao.quadro(dt);
   seguirLeitura(dt);
+  const girando = estado.arrastando || Math.abs(estado.giroAlvo - estado.giro) > 0.001 || estado.modo !== 'aberto';
   cenas.forEach((c, j) => {
-    const perto = Math.abs(j * CUNHA - estado.giro) < CUNHA * 2.2 && estado.tAbrir > 0.2;
+    const perto = livro.cunhas[j].g.visible && estado.tAbrir > 0.2;
     if (!perto) return;
     if (c.linha.playing && interacao.ativa && j === estado.indice && CASAS_SOPRO[j]) {
       const t = interacao.limitar(j, Math.min(c.linha.t + dt, c.linha.duration));
       c.linha.seek(t, { silent: false });
       if (t >= c.linha.duration) c.linha.playing = false;
     } else c.linha.update(dt);
-    c.idle?.(relogio);
+    if (j === estado.indice || girando) c.idle?.(relogio);
   });
   atuacao.quadro(estado.modo === 'aberto' ? estado.indice : -1, relogio);
   interacao.animar(camera);
 }
 function laco(agora) {
   requestAnimationFrame(laco);
-  const dt = Math.min((agora - ultimo) / 1000, 0.05); ultimo = agora;
-  if (qsPausado || contextoPerdido) return;
-  passo(dt);
-  if (estado.lendo) return;
+  const dt = Math.min((agora - ultimo) / 1000, 0.095); ultimo = agora;
+  if (qsPausado || contextoPerdido || document.hidden) return;
+  if (estado.lendo) { seguirLeitura(dt); return; }
+  const ativo = emAtividade();
+  // Na capa parada nada se mexe: só redesenha quando algo muda (abertura, redimensionamento, restauração).
+  if (estado.modo === 'capa' && !ativo && !sujo) return;
+  // Com a cena em repouso (só brisa e respiração), 30 fps economiza metade da GPU e da bateria sem perder fluidez.
+  if (!ativo && !sujo) {
+    if (reduzido) return;
+    if (agora - ultimoRender < 32) return;
+  }
+  const dtRender = ultimoRender ? Math.min((agora - ultimoRender) / 1000, 0.095) : dt;
+  passo(ativo ? dt : dtRender);
+  // Sombra acompanha todo quadro em movimento; em repouso atualiza a cada 2 quadros (~15 fps).
+  if (ativo || sujo || (++contadorSombra & 1) === 0) renderer.shadowMap.needsUpdate = true;
   renderer.render(scene, camera);
+  sujo = false; ultimoRender = agora;
   quadros.n++; quadros.soma += dt;
 }
 let qsPausado = false;
@@ -514,10 +556,11 @@ async function iniciar() {
     document.fonts.load('400 30px "Libre Caslon Text"'), document.fonts.load('italic 400 30px "Libre Caslon Text"'), document.fonts.load('700 30px "Libre Caslon Text"'),
     document.fonts.load('600 24px "Inter Variable"'),
   ]);
-  livro = new Livro(Math.min(16, renderer.capabilities.getMaxAnisotropy()));
+  livro = new Livro(anisoMax);
   scene.add(livro.raiz);
   cenas = montarCenas(livro, audio);
   for (const c of livro.cunhas) { const s = bake(c.conteudo); livro.stats.pieces += s.pieces; livro.stats.draws += s.draws; livro.stats.triangles += s.triangles; }
+  livro.prepararSombras();
   livro.aplicarCapa(arteDaCapa(renderer));
   enquadrar();
   prepararNarracao();
@@ -526,19 +569,20 @@ async function iniciar() {
   window.__livro = {
     estado, livro, cenas, renderer, scene, camera, N, audio,
     interacao,
-    abrirNaHora(i = 0) { estado.modo = 'aberto'; estado.tAbrir = 1; estado.indice = i; estado.giro = estado.giroAlvo = i * CUNHA; atualizarUI(); passo(0); renderer.render(scene, camera); },
+    abrirNaHora(i = 0) { estado.modo = 'aberto'; estado.tAbrir = 1; estado.indice = i; estado.giro = estado.giroAlvo = i * CUNHA; atualizarUI(); passo(0); renderer.shadowMap.needsUpdate = true; renderer.render(scene, camera); sujo = false; },
     irPara,
     agir,
     atuacao,
     leitura,
-    sequencia(t) { qsPausado = true; estado.modo = 'abrindo'; estado.tAbrir = t; estado.indice = 0; atualizarUI(); passo(0); estado.tAbrir = t; renderer.render(scene, camera); },
-    cenaEm(i, t) { qsPausado = true; const c = cenas[i]; c.linha.seek(t ?? c.linha.duration); c.idle?.(0); estado.modo = 'aberto'; estado.tAbrir = 1; estado.indice = i; estado.giro = estado.giroAlvo = i * CUNHA; atualizarUI(); passo(0); renderer.render(scene, camera); },
-    liberar() { qsPausado = false; },
+    sequencia(t) { qsPausado = true; estado.modo = 'abrindo'; estado.tAbrir = t; estado.indice = 0; atualizarUI(); passo(0); estado.tAbrir = t; renderer.shadowMap.needsUpdate = true; renderer.render(scene, camera); sujo = false; },
+    cenaEm(i, t) { qsPausado = true; const c = cenas[i]; c.linha.seek(t ?? c.linha.duration); c.idle?.(0); estado.modo = 'aberto'; estado.tAbrir = 1; estado.indice = i; estado.giro = estado.giroAlvo = i * CUNHA; atualizarUI(); passo(0); renderer.shadowMap.needsUpdate = true; renderer.render(scene, camera); sujo = false; },
+    liberar() { qsPausado = false; marcarSujo(true); },
     medidas() { return { ...livro.stats, chamadas: renderer.info.render.calls, triangulos: renderer.info.render.triangles, gpu: renderer.getContext().getParameter(renderer.getContext().VERSION) }; },
     quadros,
   };
   const pag = qs.get('cena');
   if (pag !== null) window.__livro.abrirNaHora(clamp(Number(pag), 0, N - 1));
+  renderer.shadowMap.needsUpdate = true;
   renderer.compile(scene, camera);
   $('carregando').classList.add('fora');
   $('carregando').inert = true;

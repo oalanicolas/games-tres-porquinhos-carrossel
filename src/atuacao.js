@@ -10,6 +10,7 @@ export class Atuacao {
     Object.assign(this, { raiz, camera, canvas, audio, cenas });
     this.salvos = []; this.baloes = new Map(); this.bocas = new Set(); this.abertura = 0;
   }
+  invalidar() { for (const b of this.baloes.values()) { b.w = 0; b.h = 0; } }
   /** Devolve o que a fala mexeu: a linha do tempo e a respiração escrevem sobre o valor real. */
   desfazer() {
     for (const [obj, prop, valor] of this.salvos) obj[prop] = valor;
@@ -50,15 +51,15 @@ export class Atuacao {
     const vivos = new Set(pedidos.map((p) => p.chave));
     for (const [chave, b] of this.baloes) if (!vivos.has(chave)) { b.el.remove(); this.baloes.delete(chave); }
     if (!pedidos.length) return;
-    const q = this.canvas.getBoundingClientRect();
+    const q = { left: 0, top: 0, width: innerWidth, height: innerHeight };
     const itens = pedidos.map((p) => {
       let b = this.baloes.get(p.chave);
       if (!b) {
         const el = document.createElement('div'); el.className = 'balao'; el.dataset.quem = p.quem;
         const s = document.createElement('span'); s.textContent = p.texto; el.append(s);
-        this.raiz.append(el); b = { el }; this.baloes.set(p.chave, b);
+        this.raiz.append(el); b = { el, w: 0, h: 0 }; this.baloes.set(p.chave, b);
       }
-      b.w = b.el.offsetWidth; b.h = b.el.offsetHeight;
+      if (!b.w || !b.h) { b.w = b.el.offsetWidth; b.h = b.el.offsetHeight; }
       ponto.set(0, p.ator.boca ? ALTURA_CABECA.porco : ALTURA_CABECA.lobo, 0); p.ator.cabeca.localToWorld(ponto); ponto.project(this.camera);
       const ax = q.left + (ponto.x + 1) / 2 * q.width; const ay = q.top + (1 - ponto.y) / 2 * q.height;
       b.ordem ??= ax;

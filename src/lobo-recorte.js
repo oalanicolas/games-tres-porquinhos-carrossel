@@ -14,7 +14,7 @@ export const pxLobo = (p, o) => [(p[0] - o[0]) * U_LOBO, (o[1] - p[1]) * U_LOBO]
 const imagem = new Image(); imagem.src = atlasUrl;
 await imagem.decode().catch((e) => console.error('atlas do Lobo', e));
 const textura = new THREE.Texture(imagem); textura.needsUpdate = true;
-textura.colorSpace = THREE.SRGBColorSpace; textura.anisotropy = 8; textura.generateMipmaps = true; textura.minFilter = THREE.LinearMipmapLinearFilter;
+textura.colorSpace = THREE.SRGBColorSpace; textura.anisotropy = 4; textura.generateMipmaps = true; textura.minFilter = THREE.LinearMipmapLinearFilter;
 const tampa = new THREE.MeshLambertMaterial({ map: textura }); tampa.name = 'lobo-atlas';
 const corte = new THREE.MeshLambertMaterial({ color: '#b5afa2' }); corte.name = 'lobo-corte';
 const transl = new THREE.MeshLambertMaterial({ map: textura, transparent: true, depthWrite: false }); transl.name = 'lobo-tinta';

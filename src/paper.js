@@ -12,24 +12,28 @@ export function rng(seed = 1) {
 
 // ---- formas (listas de pontos, y para cima) ----------------------------------------------------
 export function ellipse(rx, ry = rx, cx = 0, cy = 0, n = 36) {
-  const p = []; for (let i = 0; i < n; i++) { const a = (i / n) * TAU; p.push([cx + Math.cos(a) * rx, cy + Math.sin(a) * ry]); } return p;
+  const m = Math.max(rx, ry);
+  const seg = m < 0.06 ? Math.min(n, 12) : m < 0.14 ? Math.min(n, 20) : n;
+  const p = []; for (let i = 0; i < seg; i++) { const a = (i / seg) * TAU; p.push([cx + Math.cos(a) * rx, cy + Math.sin(a) * ry]); } return p;
 }
 export function rect(w, h, cx = 0, cy = 0) { return [[cx - w / 2, cy - h / 2], [cx + w / 2, cy - h / 2], [cx + w / 2, cy + h / 2], [cx - w / 2, cy + h / 2]]; }
 export function rrect(w, h, r = Math.min(w, h) * 0.25, cx = 0, cy = 0, n = 5) {
+  const seg = r < 0.02 ? Math.min(n, 3) : n;
   const out = []; const hw = w / 2 - r, hh = h / 2 - r;
   [[hw, hh, 0], [-hw, hh, 1], [-hw, -hh, 2], [hw, -hh, 3]].forEach(([x, y, q]) => {
-    for (let i = 0; i <= n; i++) { const a = (q + i / n) * (Math.PI / 2); out.push([cx + x + Math.cos(a) * r, cy + y + Math.sin(a) * r]); }
+    for (let i = 0; i <= seg; i++) { const a = (q + i / seg) * (Math.PI / 2); out.push([cx + x + Math.cos(a) * r, cy + y + Math.sin(a) * r]); }
   });
   return out;
 }
 export function poly(...pts) { return pts; }
 /** Curva fechada suave que passa pelos pontos (Catmull-Rom). */
 export function blob(pts, steps = 8) {
+  const st = Math.min(steps, 5);
   const out = []; const n = pts.length;
   for (let i = 0; i < n; i++) {
     const p0 = pts[(i - 1 + n) % n], p1 = pts[i], p2 = pts[(i + 1) % n], p3 = pts[(i + 2) % n];
-    for (let s = 0; s < steps; s++) {
-      const t = s / steps, t2 = t * t, t3 = t2 * t;
+    for (let s = 0; s < st; s++) {
+      const t = s / st, t2 = t * t, t3 = t2 * t;
       out.push([
         0.5 * (2 * p1[0] + (p2[0] - p0[0]) * t + (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * t2 + (3 * p1[0] - p0[0] - 3 * p2[0] + p3[0]) * t3),
         0.5 * (2 * p1[1] + (p2[1] - p0[1]) * t + (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2 + (3 * p1[1] - p0[1] - 3 * p2[1] + p3[1]) * t3),
@@ -68,9 +72,10 @@ export function star(points = 5, r1 = 0.1, r2 = r1 * 0.45, cx = 0, cy = 0, rot =
 }
 /** Contorno de nuvem/copa: círculo com lóbulos. */
 export function scallop(rx, ry, lobes = 9, depth = 0.12, cx = 0, cy = 0, n = 10) {
+  const seg = Math.min(n, 6);
   const p = [];
-  for (let i = 0; i < lobes; i++) for (let s = 0; s < n; s++) {
-    const t = (i + s / n) / lobes, a = t * TAU, bump = Math.abs(Math.sin((s / n) * Math.PI));
+  for (let i = 0; i < lobes; i++) for (let s = 0; s < seg; s++) {
+    const t = (i + s / seg) / lobes, a = t * TAU, bump = Math.abs(Math.sin((s / seg) * Math.PI));
     const k = 1 + depth * (bump - 0.5) * 2;
     p.push([cx + Math.cos(a) * rx * k, cy + Math.sin(a) * ry * k]);
   }
@@ -81,8 +86,9 @@ export function cloud(w = 0.5, h = 0.22) {
 }
 /** Faixa com topo ondulado e base reta. */
 export function wave(w, h, amp = 0.05, waves = 2, phase = 0, n = 48) {
+  const seg = Math.min(n, 30);
   const p = [[-w / 2, 0], [w / 2, 0]];
-  for (let i = n; i >= 0; i--) { const t = i / n; p.push([-w / 2 + w * t, h + Math.sin(t * waves * TAU + phase) * amp]); }
+  for (let i = seg; i >= 0; i--) { const t = i / seg; p.push([-w / 2 + w * t, h + Math.sin(t * waves * TAU + phase) * amp]); }
   return p;
 }
 export function hill(w, h, skew = 0) {
@@ -115,7 +121,8 @@ function toShape(pts, holes = []) {
 }
 
 // ---- estampas -----------------------------------------------------------------------------------
-const TILE = 256;
+const TILE = 128;
+const ESCALA_TILE = TILE / 256;
 let grainCanvas = null;
 function grain() {
   if (grainCanvas) return grainCanvas;
@@ -124,9 +131,93 @@ function grain() {
   for (let i = 0; i < img.data.length; i += 4) { const v = 128 + (r() - 0.5) * 80; img.data[i] = img.data[i + 1] = img.data[i + 2] = v; img.data[i + 3] = 255; }
   ctx.putImageData(img, 0, 0);
   // fibras
+  ctx.save(); ctx.scale(ESCALA_TILE, ESCALA_TILE);
   ctx.globalAlpha = 0.09; ctx.strokeStyle = '#fff'; ctx.lineWidth = 1;
-  for (let i = 0; i < 90; i++) { const x = r() * TILE, y = r() * TILE, a = r() * TAU, l = 8 + r() * 26; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l); ctx.stroke(); }
+  for (let i = 0; i < 90; i++) { const x = r() * 256, y = r() * 256, a = r() * TAU, l = 8 + r() * 26; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l); ctx.stroke(); }
+  ctx.restore();
   return grainCanvas;
+}
+// Estampas de 2 cores que entram no único DataArrayTexture (canal R = máscara da estampa, canal G = grão de papel).
+// `brick` e `straw` ficam fora porque têm 3+ tons aleatórios por peça e geram poucas texturas.
+const ATLAS_PATTERNS = ['plain', 'stripes', 'vstripes', 'diagonal', 'chevron', 'dots', 'weave', 'gingham', 'scales', 'wood', 'shingle', 'grass'];
+const ATLAS_INDEX = Object.fromEntries(ATLAS_PATTERNS.map((nome, idx) => [nome, idx]));
+const DEFAULT_SHADE = { stripes: -0.05, vstripes: -0.05, diagonal: -0.06, chevron: -0.07, dots: 0.1, weave: -0.06, gingham: -0.1, scales: -0.08, wood: -0.1, shingle: -0.12, grass: -0.07 };
+
+let patAtlasTex = null;
+function patternAtlasTexture() {
+  if (patAtlasTex) return patAtlasTex;
+  const depth = ATLAS_PATTERNS.length;
+  const data = new Uint8Array(TILE * TILE * depth * 4);
+  const gCtx = grain().getContext('2d');
+  const gData = gCtx.getImageData(0, 0, TILE, TILE).data;
+  const c = document.createElement('canvas'); c.width = c.height = TILE;
+  const ctx = c.getContext('2d');
+  for (let layer = 0; layer < depth; layer++) {
+    const nome = ATLAS_PATTERNS[layer];
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    if (nome === 'plain') {
+      ctx.fillStyle = '#000000'; ctx.fillRect(0, 0, TILE, TILE);
+    } else {
+      ctx.save(); ctx.scale(ESCALA_TILE, ESCALA_TILE);
+      painters[nome](ctx, 256, ['#000000', '#ffffff']);
+      ctx.restore();
+    }
+    const mData = ctx.getImageData(0, 0, TILE, TILE).data;
+    const base = layer * TILE * TILE * 4;
+    for (let y = 0; y < TILE; y++) {
+      const sy = TILE - 1 - y; // mantém a mesma orientação vertical de CanvasTexture (flipY = true)
+      for (let x = 0; x < TILE; x++) {
+        const si = (sy * TILE + x) * 4;
+        const di = base + (y * TILE + x) * 4;
+        data[di] = mData[si];
+        data[di + 1] = gData[si];
+        data[di + 2] = 0;
+        data[di + 3] = 255;
+      }
+    }
+  }
+  c.width = c.height = 1;
+  patAtlasTex = new THREE.DataArrayTexture(data, TILE, TILE, depth);
+  patAtlasTex.colorSpace = THREE.NoColorSpace;
+  patAtlasTex.wrapS = patAtlasTex.wrapT = THREE.RepeatWrapping;
+  patAtlasTex.anisotropy = 4;
+  patAtlasTex.generateMipmaps = true;
+  patAtlasTex.minFilter = THREE.LinearMipmapLinearFilter;
+  patAtlasTex.magFilter = THREE.LinearFilter;
+  patAtlasTex.needsUpdate = true;
+  return patAtlasTex;
+}
+
+function criarMaterialAtlas(basic) {
+  const mat = basic ? new THREE.MeshBasicMaterial({ vertexColors: true }) : new THREE.MeshLambertMaterial({ vertexColors: true });
+  mat.name = basic ? 'pat-atlas:b' : 'pat-atlas:l';
+  mat.userData.patAtlas = true;
+  mat.customProgramCacheKey = () => mat.name;
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uPatAtlas = { value: patternAtlasTexture() };
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>
+attribute vec3 colorB;
+attribute float patIdx;
+varying vec3 vColorB;
+varying vec2 vPatUv;
+varying float vPatIdx;`)
+      .replace('#include <color_vertex>', `#include <color_vertex>
+vColorB = colorB;
+vPatUv = uv;
+vPatIdx = patIdx;`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+uniform highp sampler2DArray uPatAtlas;
+varying vec3 vColorB;
+varying vec2 vPatUv;
+varying float vPatIdx;`)
+      .replace('#include <color_fragment>', `vec4 patSample = texture( uPatAtlas, vec3( vPatUv, floor( vPatIdx + 0.5 ) ) );
+vec3 patRgb = mix( vColor.rgb, vColorB, patSample.r );
+float patGrao = 0.85 + 0.30 * patSample.g;
+diffuseColor.rgb *= patRgb * patGrao;`);
+  };
+  return mat;
 }
 function shade(hex, amt) {
   const c = new THREE.Color(hex); const hsl = {}; c.getHSL(hsl); c.setHSL(hsl.h, hsl.s, Math.min(1, Math.max(0, hsl.l + amt))); return `#${c.getHexString()}`;
@@ -195,9 +286,11 @@ function patternTexture(name, colors) {
   const key = `${name}:${colors.join(',')}`;
   if (textureCache.has(key)) return textureCache.get(key);
   const c = document.createElement('canvas'); c.width = c.height = TILE; const ctx = c.getContext('2d');
-  painters[name](ctx, TILE, colors);
+  ctx.save(); ctx.scale(ESCALA_TILE, ESCALA_TILE);
+  painters[name](ctx, 256, colors);
+  ctx.restore();
   ctx.globalCompositeOperation = 'overlay'; ctx.globalAlpha = 0.34; ctx.drawImage(grain(), 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8; t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter;
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 4; t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter;
   textureCache.set(key, t); return t;
 }
 const materialCache = new Map();
@@ -205,17 +298,27 @@ const materialCache = new Map();
 export function pat(name, a, b, scale = 0.32) { return { name, colors: b ? [a, b] : [a], scale }; }
 function materialFor(paint, opts = {}) {
   const p = typeof paint === 'string' ? { name: 'plain', colors: [paint], scale: 0.4 } : paint;
+  const layer = ATLAS_INDEX[p.name];
+  if (layer !== undefined) {
+    const key = opts.basic ? 'pat-atlas:b' : 'pat-atlas:l';
+    if (!materialCache.has(key)) materialCache.set(key, criarMaterialAtlas(!!opts.basic));
+    const corA = p.colors[0];
+    const corB = p.name === 'plain' ? corA : (p.colors[1] || shade(corA, DEFAULT_SHADE[p.name] ?? 0));
+    return { mat: materialCache.get(key), p, atlas: { layer, corA, corB } };
+  }
   const key = `${p.name}:${p.colors.join(',')}:${opts.basic ? 'b' : 'l'}`;
-  if (materialCache.has(key)) return { mat: materialCache.get(key), p };
+  if (materialCache.has(key)) return { mat: materialCache.get(key), p, atlas: null };
   const params = { map: patternTexture(p.name, p.colors) };
   const mat = opts.basic ? new THREE.MeshBasicMaterial(params) : new THREE.MeshLambertMaterial(params);
-  mat.name = key; materialCache.set(key, mat); return { mat, p };
+  mat.name = key; materialCache.set(key, mat); return { mat, p, atlas: null };
 }
-function edgeMaterial(hex) {
-  const key = `edge:${hex}`;
-  if (!materialCache.has(key)) { const m = new THREE.MeshLambertMaterial({ color: hex }); m.name = key; materialCache.set(key, m); }
+function edgeMaterial() {
+  const key = 'edge:v';
+  if (!materialCache.has(key)) { const m = new THREE.MeshLambertMaterial({ vertexColors: true }); m.name = key; materialCache.set(key, m); }
   return materialCache.get(key);
 }
+const _cor = new THREE.Color();
+const _corB = new THREE.Color();
 
 // ---- peças -----------------------------------------------------------------------------------
 const THICK = 0.014;
@@ -229,7 +332,7 @@ export function piece(parent, pts, paint, opts = {}) {
   pieceSeed = (pieceSeed * 1.0001 + 13) % 100000;
   const contour = jitter ? cut(pts, jitter, pieceSeed | 0) : pts;
   const geo = new THREE.ExtrudeGeometry(toShape(contour, holes), { depth: t, bevelEnabled: false, curveSegments: 1, steps: 1 });
-  const { mat, p } = materialFor(paint, { basic: glow });
+  const { mat, p, atlas } = materialFor(paint, { basic: glow });
   // UV de estampa em unidades do mundo, com deslocamento próprio de cada folha
   const uv = geo.attributes.uv; const pos = geo.attributes.position; const offU = (pieceSeed * 0.137) % 1, offV = (pieceSeed * 0.291) % 1;
   const c = Math.cos(uvRot), n = Math.sin(uvRot);
@@ -237,7 +340,34 @@ export function piece(parent, pts, paint, opts = {}) {
     const px = pos.getX(i), py = pos.getY(i);
     uv.setXY(i, (px * c - py * n) / p.scale + offU, (px * n + py * c) / p.scale + offV);
   }
-  const mesh = new THREE.Mesh(geo, [mat, glow ? mat : edgeMaterial(edge)]);
+  const edgeMat = glow ? mat : edgeMaterial();
+  if (mat.vertexColors || edgeMat.vertexColors) {
+    const colors = new Float32Array(pos.count * 3);
+    const colorsB = atlas ? new Float32Array(pos.count * 3) : null;
+    const patIds = atlas ? new Float32Array(pos.count) : null;
+    for (const g of geo.groups) {
+      const ehFace = g.materialIndex === 0 || glow;
+      if (ehFace && atlas) {
+        _cor.set(atlas.corA); _corB.set(atlas.corB);
+        for (let i = g.start, fim = g.start + g.count; i < fim; i++) {
+          colors[i * 3] = _cor.r; colors[i * 3 + 1] = _cor.g; colors[i * 3 + 2] = _cor.b;
+          colorsB[i * 3] = _corB.r; colorsB[i * 3 + 1] = _corB.g; colorsB[i * 3 + 2] = _corB.b;
+          patIds[i] = atlas.layer;
+        }
+      } else {
+        _cor.set(ehFace ? '#ffffff' : edge);
+        for (let i = g.start, fim = g.start + g.count; i < fim; i++) {
+          colors[i * 3] = _cor.r; colors[i * 3 + 1] = _cor.g; colors[i * 3 + 2] = _cor.b;
+        }
+      }
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    if (atlas) {
+      geo.setAttribute('colorB', new THREE.BufferAttribute(colorsB, 3));
+      geo.setAttribute('patIdx', new THREE.BufferAttribute(patIds, 1));
+    }
+  }
+  const mesh = new THREE.Mesh(geo, [mat, edgeMat]);
   mesh.position.set(x, y, z); mesh.rotation.z = rot; mesh.scale.set(sx, sy, 1);
   mesh.castShadow = !noShadow && !glow; mesh.receiveShadow = !glow; mesh.name = name; mesh.userData.paper = true;
   parent.add(mesh);
@@ -253,16 +383,21 @@ export function group(parent, { x = 0, y = 0, z = 0, rot = 0, s = 1, sx = s, sy 
 }
 
 // ---- fusão por material: reduz chamadas de desenho sem mudar a imagem ---------------------------------
-function sliceGroup(geo, g) {
+function sliceGroup(geo, g, mat) {
   const out = new THREE.BufferGeometry(); const a = g.start, n = g.count;
-  for (const name of ['position', 'normal', 'uv']) {
-    const attr = geo.attributes[name]; out.setAttribute(name, new THREE.BufferAttribute(attr.array.slice(a * attr.itemSize, (a + n) * attr.itemSize), attr.itemSize));
+  const nomes = mat.userData.patAtlas
+    ? ['position', 'normal', 'uv', 'color', 'colorB', 'patIdx']
+    : mat.vertexColors ? ['position', 'normal', 'uv', 'color'] : ['position', 'normal', 'uv'];
+  for (const name of nomes) {
+    const attr = geo.attributes[name];
+    if (attr) out.setAttribute(name, new THREE.BufferAttribute(attr.array.slice(a * attr.itemSize, (a + n) * attr.itemSize), attr.itemSize));
   }
   return out;
 }
 function flipWinding(geo) {
-  for (const name of ['position', 'normal', 'uv']) {
-    const attr = geo.attributes[name], k = attr.itemSize, arr = attr.array;
+  for (const name of ['position', 'normal', 'uv', 'color', 'colorB', 'patIdx']) {
+    const attr = geo.attributes[name]; if (!attr) continue;
+    const k = attr.itemSize, arr = attr.array;
     for (let i = 0; i < attr.count; i += 3) for (let j = 0; j < k; j++) { const t = arr[(i + 1) * k + j]; arr[(i + 1) * k + j] = arr[(i + 2) * k + j]; arr[(i + 2) * k + j] = t; }
   }
 }
@@ -278,8 +413,9 @@ export function bake(root) {
           const m = inv.clone().multiply(child.matrixWorld); const flip = m.determinant() < 0; stats.pieces++;
           const mats = child.material; const geo = child.geometry;
           geo.groups.forEach((g) => {
-            const part = sliceGroup(geo, g); part.applyMatrix4(m); if (flip) flipWinding(part);
-            const mat = mats[g.materialIndex]; const k = `${mat.name}|${child.castShadow}|${child.receiveShadow}`;
+            const mat = mats[g.materialIndex];
+            const part = sliceGroup(geo, g, mat); part.applyMatrix4(m); if (flip) flipWinding(part);
+            const k = `${mat.name}|${child.castShadow}|${child.receiveShadow}`;
             if (!buckets.has(k)) buckets.set(k, { mat, cast: child.castShadow, recv: child.receiveShadow, geos: [] });
             buckets.get(k).geos.push(part);
           });

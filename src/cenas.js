@@ -1246,10 +1246,10 @@ montadores.tombo = (p, audio) => {
 };
 
 export function arteDaCapa(renderer) {
-  const W = 1200, A = 1140; const rt = new THREE.WebGLRenderTarget(W, A, { samples: 4 }); rt.texture.colorSpace = THREE.SRGBColorSpace;
+  const W = 800, A = 760; const rt = new THREE.WebGLRenderTarget(W, A, { samples: 2 }); rt.texture.colorSpace = THREE.SRGBColorSpace;
   const s = new THREE.Scene(); s.background = new THREE.Color('#ffc4c9');
   s.add(new THREE.HemisphereLight('#fff8ee', '#e6c7a6', 2.5));
-  const d = new THREE.DirectionalLight('#fff3df', 1.5); d.position.set(-2.2, 3, 5); d.castShadow = true; d.shadow.mapSize.set(2048, 2048); Object.assign(d.shadow.camera, { left: -2, right: 2, top: 2, bottom: -2, near: 0.5, far: 12 }); d.shadow.bias = -0.0006; d.shadow.radius = 5; s.add(d);
+  const d = new THREE.DirectionalLight('#fff3df', 1.5); d.position.set(-2.2, 3, 5); d.castShadow = true; d.shadow.mapSize.set(1024, 1024); Object.assign(d.shadow.camera, { left: -2, right: 2, top: 2, bottom: -2, near: 0.5, far: 12 }); d.shadow.bias = -0.0006; d.shadow.radius = 3; s.add(d);
   const g = new THREE.Group(); s.add(g);
   const cor = [['#5fc6e8', '#79d0ec', 1.9], ['#a7e6ea', '#bcedef', 1.42], ['#ffe6c0', '#fff0d6', 0.98], ['#ffc2c6', '#ffd3d5', 0.6]];
   cor.forEach(([a, b, y], i) => piece(g, wave(5, y + 1.1, 0.05, 2, i * 1.8), pat('stripes', a, b, 0.28), { y: -1.2, z: i * 0.02, t: 0.012, edge: '#ffffff' }));
@@ -1265,7 +1265,7 @@ export function arteDaCapa(renderer) {
   for (const [x, c2] of [[-1.5, '#ffd24f'], [0.22, '#ffffff'], [0.82, '#ff7fa8'], [1.5, '#ffd24f']]) O.flor(g, { x, y: -1.28, z: 0.5, cor: c2, altura: 0.2, s: 1.1 });
   g.traverse((o) => { if (o.isMesh) { o.receiveShadow = true; } });
   const cam = new THREE.OrthographicCamera(-1.75, 1.75, 1.66, -1.66, 0.1, 20); cam.position.set(0, 0, 8); cam.lookAt(0, 0, 0);
-  const antes = renderer.getRenderTarget(); renderer.setRenderTarget(rt); renderer.render(s, cam);
+  const antes = renderer.getRenderTarget(); renderer.setRenderTarget(rt); renderer.shadowMap.needsUpdate = true; renderer.render(s, cam);
   const px = new Uint8Array(W * A * 4); renderer.readRenderTargetPixels(rt, 0, 0, W, A, px); renderer.setRenderTarget(antes);
   const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = A; const ctx = canvas.getContext('2d'); const img = ctx.createImageData(W, A);
   for (let y = 0; y < A; y++) { const a = y * W * 4, b = (A - 1 - y) * W * 4; img.data.set(px.subarray(a, a + W * 4), b); }

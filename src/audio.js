@@ -12,6 +12,8 @@ const NIVEL_AMB = 1; const NIVEL_AMB_SOB_VOZ = 0.75;
 const NIVEL_EFEITO_SOB_VOZ = 0.62; const LIMIAR_VOZ = 0.1;
 const EMENDA_MUSICA = 4.5; // as faixas terminam em fade: a repetição funde antes dele, em vez de sumir e recomeçar
 const IMEDIATOS = ['abrir', 'flap1', 'flap2']; // tocam no primeiro clique: já vêm baixando antes dele
+const FIXOS_SFX = new Set([...IMEDIATOS, 'passo1', 'passo2', 'passo3', 'passo4']); // sempre decodificados para latência zero
+const LIMITE_SFX_DECOD = 16; // teto LRU de efeitos decodificados em PCM ao mesmo tempo
 // tempo até a voz entrar: da capa o livro ainda está abrindo; numa virada, só o giro
 const ATRASO_DA_CAPA = 2.6; const ATRASO_VIRADA = 0.6;
 
@@ -27,16 +29,23 @@ const AMBIENTE = [
 const ESPACO = [0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.11, 0.12, 0.2, 0.2, 0.2, 0.22, 0.22, 0.2, 0.1];
 
 /** Resposta curta de espaço aberto: faz gravações de lugares diferentes soarem no mesmo livro. */
-function respostaDeEspaco(ctx, seg = 1.1) {
+function respostaDeEspaco(ctx, seg = 0.65) {
   const n = Math.floor(ctx.sampleRate * seg); const b = ctx.createBuffer(2, n, ctx.sampleRate);
   for (let c = 0; c < 2; c++) { const d = b.getChannelData(c); let baixo = 0; for (let i = 0; i < n; i++) { const q = i / n; baixo += (Math.random() * 2 - 1 - baixo) * (0.5 - 0.42 * q); d[i] = baixo * (1 - q) ** 3.2; } }
   return b;
 }
 
+function criarContextoAudio(AC) {
+  try { return new AC({ latencyHint: 'playback', sampleRate: 44100 }); } catch { /* navegador recusa sampleRate fixo */ }
+  try { return new AC({ latencyHint: 'playback' }); } catch { /* fallback simples */ }
+  return new AC();
+}
+
 export class Audio {
   constructor() {
-    this.ligado = true; this.ctx = null; this.buffers = new Map(); this.camas = new Map(); this.faixas = new Map();
-    this.atual = null; this.pedida = 'era-uma-vez'; this.ambPedido = {}; this.oculto = false; this.graficoPausado = false; this.cenaAtual = null;
+    this.ligado = true; this.ctx = null; this.buffers = new Map(); this.sfxBytes = new Map(); this.sfxLru = []; this.decodificandoSfx = new Set();
+    this.ambBytes = new Map(); this.camas = new Map(); this.decks = [null, null]; this.deckAtivo = 0; this.faixas = new Map();
+    this.atual = null; this.pedida = 'era-uma-vez'; this.ambPedido = {}; this.oculto = false; this.graficoPausado = false; this.cenaAtual = null; this._suspenderMudo = null;
     this.bytes = new Map(IMEDIATOS.map((n) => [n, fetch(`${base}sfx/${n}.mp3`).then((r) => r.arrayBuffer()).catch(() => null)]));
     this.fila = []; this.registro = []; this.ultimoPasso = -1; this.nivelEfeitos = 1;
     this.faixasVoz = NARRACAO.faixas; this.nomeVoz = NARRACAO.voz; this.narrando = true; this.voz = null; this.playerVoz = null; this.preloadVoz = null; this.geracaoVoz = 0; this.vozAgenda = null; this.acaoAte = 0; this.aoComecarVoz = null; this.aoFimDaVoz = null;
@@ -44,7 +53,7 @@ export class Audio {
   destravar() {
     if (!this.ctx) {
       const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
-      const ctx = this.ctx = new AC();
+      const ctx = this.ctx = criarContextoAudio(AC);
       this.master = ctx.createGain(); this.master.gain.value = this.ligado ? 1 : 0;
       this.medidor = ctx.createAnalyser(); this.medidor.fftSize = 2048;
       // o limitador só age na soma dos picos, quando muita coisa acontece junto
@@ -60,13 +69,15 @@ export class Audio {
       this.busVoz = ctx.createGain(); this.busVoz.connect(this.master);
       this.medidorVoz = ctx.createAnalyser(); this.medidorVoz.fftSize = 512; this.busVoz.connect(this.medidorVoz);
       for (const n of SONS.efeitos) this._carregar(n);
-      for (const n of SONS.ambientes) this._carregar(n).then(() => this._iniciarCama(n));
+      for (const n of SONS.ambientes) this._carregarAmbiente(n);
       document.addEventListener('visibilitychange', () => this._visibilidade());
-      setInterval(() => this._vigiar(), 60);
+      setInterval(() => this._vigiar(), 100);
       this._tocarTrilha(this.pedida);
     }
-    if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
-    if (this.atual && this.atual.el.paused && !this.oculto) this.atual.el.play().catch(() => {});
+    if (this.ligado || this.voz) {
+      if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
+      if (this.atual && this.atual.el.paused && !this.oculto && this.ligado) this.atual.el.play().catch(() => {});
+    }
     if (this.temNarracao() && navigator.userActivation?.isActive !== false) {
       if (this.voz) this._retomarVoz(true);
       else if (!this.playerVoz) {
@@ -78,13 +89,98 @@ export class Audio {
   }
   async _carregar(n) {
     try {
-      const bytes = (await this.bytes.get(n)) ?? await (await fetch(`${base}sfx/${n}.mp3`)).arrayBuffer();
-      this.buffers.set(n, await this.ctx.decodeAudioData(bytes));
-      // o que foi pedido enquanto o som baixava ainda toca, se o momento não passou
-      const agora = this.ctx.currentTime; const prontos = this.fila.filter((f) => f.nome === n);
-      this.fila = this.fila.filter((f) => f.nome !== n);
-      for (const f of prontos) if (agora - f.em < 1.5) this.tocar(n, f.op);
+      const prom = this.bytes.get(n);
+      if (prom) this.bytes.delete(n);
+      const bytes = (await prom) ?? await (await fetch(`${base}sfx/${n}.mp3`)).arrayBuffer();
+      if (!bytes) return;
+      if (FIXOS_SFX.has(n)) {
+        this.buffers.set(n, await this.ctx.decodeAudioData(bytes));
+        this._despacharFila(n);
+      } else {
+        // Mantém o MP3 comprimido em memória e só decodifica em PCM quando o efeito entra em cena (cache LRU).
+        this.sfxBytes.set(n, bytes);
+        if (!this.buffers.has(n)) this.buffers.set(n, bytes);
+        if (this.fila.some((f) => f.nome === n)) this._decodificarSfx(n);
+      }
     } catch (e) { console.warn('som', n, e); }
+  }
+  _despacharFila(n) {
+    const agora = this.ctx.currentTime; const prontos = this.fila.filter((f) => f.nome === n);
+    this.fila = this.fila.filter((f) => f.nome !== n);
+    for (const f of prontos) if (agora - f.em < 1.5) this.tocar(n, { ...f.op, depois: Math.max(0, (f.op.depois || 0) - (agora - f.em)) });
+  }
+  _tocarLru(n) {
+    if (FIXOS_SFX.has(n)) return;
+    const i = this.sfxLru.indexOf(n);
+    if (i >= 0) this.sfxLru.splice(i, 1);
+    this.sfxLru.push(n);
+    while (this.sfxLru.length > LIMITE_SFX_DECOD) {
+      const velho = this.sfxLru.shift();
+      const raw = this.sfxBytes.get(velho);
+      if (raw) this.buffers.set(velho, raw);
+    }
+  }
+  async _decodificarSfx(n) {
+    if (!this.ctx || this.decodificandoSfx.has(n)) return;
+    const raw = this.sfxBytes.get(n);
+    if (!raw) return;
+    this.decodificandoSfx.add(n);
+    try {
+      const decod = await this.ctx.decodeAudioData(raw.slice(0));
+      this.buffers.set(n, decod);
+      this._tocarLru(n);
+      this._despacharFila(n);
+    } catch (e) { console.warn('som', n, e); } finally { this.decodificandoSfx.delete(n); }
+  }
+  /** Ambientes longos (40 s) ficam comprimidos em MP3 até entrarem em cena, evitando ~60 MB de PCM parado. */
+  async _carregarAmbiente(n) {
+    try {
+      const bytes = await (await fetch(`${base}sfx/${n}.mp3`)).arrayBuffer();
+      this.ambBytes.set(n, bytes);
+      if (!this.buffers.has(n)) this.buffers.set(n, bytes);
+      if (!this.camas.has(n)) {
+        const g = this.ctx.createGain(); g.gain.value = 0; g.connect(this.busAmb);
+        this.camas.set(n, { g, fontes: null, desligar: null, decodificando: false });
+      }
+      this._aplicarAmbiente();
+    } catch (e) { console.warn('ambiente', n, e); }
+  }
+  async _ativarCama(n, cama) {
+    if (!this.ctx || cama.fontes || cama.decodificando) return;
+    let b = this.buffers.get(n);
+    if (!(b instanceof AudioBuffer)) {
+      const raw = this.ambBytes.get(n); if (!raw) return;
+      cama.decodificando = true;
+      try {
+        const decod = await this.ctx.decodeAudioData(raw.slice(0));
+        if (decod.numberOfChannels > 1 && decod.duration > 10) {
+          // Ambientes longos em mono economizam metade da RAM de PCM sem perda perceptível sob música e voz.
+          b = this.ctx.createBuffer(1, decod.length, decod.sampleRate);
+          const dst = b.getChannelData(0); const e = decod.getChannelData(0); const d = decod.getChannelData(1);
+          for (let i = 0; i < decod.length; i++) dst[i] = (e[i] + d[i]) * 0.5;
+        } else b = decod;
+      } catch (e) { console.warn('ambiente', n, e); cama.decodificando = false; return; }
+      cama.decodificando = false;
+      if (!(this.ambPedido[n] > 0) || cama.fontes) return;
+      this.buffers.set(n, b);
+    }
+    if (!(this.ambPedido[n] > 0) || cama.fontes) return;
+    const fontes = [];
+    // a gravação de fogo tem 3 s: duas camadas em velocidades diferentes nunca repetem juntas
+    for (const taxa of n === 'fogo' ? [1, 0.83] : [1]) {
+      const s = this.ctx.createBufferSource(); s.buffer = b; s.loop = true; s.playbackRate.value = taxa;
+      s.loopStart = SONS.pad; s.loopEnd = SONS.pad + SONS.lacos[n];
+      s.connect(cama.g); s.start(0, SONS.pad);
+      fontes.push(s);
+    }
+    cama.fontes = fontes;
+  }
+  _desativarCama(n, cama) {
+    if (cama.fontes) {
+      for (const s of cama.fontes) { try { s.stop(); s.disconnect(); } catch { /* já parado */ } }
+      cama.fontes = null;
+    }
+    if (n !== 'fogo' && this.ambBytes.has(n)) this.buffers.set(n, this.ambBytes.get(n));
   }
   /** A cada instante: o efeito cede à voz que está soando, e a música emenda antes do fim. */
   _vigiar() {
@@ -95,56 +191,72 @@ export class Audio {
     const f = this.atual;
     if (f && !f.emendando && f.el.duration && !f.el.paused && f.el.duration - f.el.currentTime < EMENDA_MUSICA) this._emendar(f);
   }
-  /** Repete a faixa fundindo uma cópia que recomeça. Se o navegador recusar, o laço do próprio elemento segue valendo. */
+  /** Repete a faixa fundindo no segundo player A/B, sem criar elementos novos de mídia. */
   _emendar(f) {
+    if (this.atual !== f) return;
     f.emendando = true;
-    const el = new window.Audio(f.el.src); el.loop = true; el.preload = 'auto';
-    const g = this.ctx.createGain(); g.gain.value = 0; const fonte = this.ctx.createMediaElementSource(el); fonte.connect(g); g.connect(this.busMusica);
-    el.play().then(() => {
-      if (this.faixas.get(f.nome) !== f) return;
-      const t = this.ctx.currentTime; const velho = { el: f.el, g: f.g }; const nivel = this.atual === f ? db(SONS.musicas[f.nome].ganho_db) : 0;
-      velho.g.gain.cancelScheduledValues(t); velho.g.gain.setValueAtTime(velho.g.gain.value, t); velho.g.gain.linearRampToValueAtTime(0, t + 3);
-      g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(nivel, t + 3);
-      f.el = el; f.g = g; f.emendando = false;
-      if (this.atual !== f) el.pause();
-      setTimeout(() => { velho.el.pause(); velho.g.disconnect(); }, 3300);
-    }).catch(() => { fonte.disconnect(); g.disconnect(); });
-  }
-  _iniciarCama(n) {
-    const b = this.buffers.get(n); if (!b || this.camas.has(n)) return;
-    const g = this.ctx.createGain(); g.gain.value = 0; g.connect(this.busAmb);
-    // a gravação de fogo tem 3 s: duas camadas em velocidades diferentes nunca repetem juntas
-    for (const taxa of n === 'fogo' ? [1, 0.83] : [1]) {
-      const s = this.ctx.createBufferSource(); s.buffer = b; s.loop = true; s.playbackRate.value = taxa;
-      s.loopStart = SONS.pad; s.loopEnd = SONS.pad + SONS.lacos[n];
-      s.connect(g); s.start(0, SONS.pad);
-    }
-    this.camas.set(n, g); this._aplicarAmbiente();
+    const outroIdx = 1 - this.deckAtivo;
+    const novo = this._deck(outroIdx);
+    const arquivo = SONS.musicas[f.nome].arquivo;
+    clearTimeout(novo.pausa);
+    if (novo.arquivo !== arquivo) { novo.arquivo = arquivo; novo.el.src = `${base}musica/${arquivo}`; }
+    novo.nome = f.nome; novo.emendando = false;
+    novo.el.currentTime = 0;
+    novo.g.gain.cancelScheduledValues(this.ctx.currentTime); novo.g.gain.setValueAtTime(0, this.ctx.currentTime);
+    novo.el.play().then(() => {
+      if (this.atual !== f) { novo.el.pause(); f.emendando = false; return; }
+      const t = this.ctx.currentTime; const nivel = db(SONS.musicas[f.nome].ganho_db);
+      f.g.gain.cancelScheduledValues(t); f.g.gain.setValueAtTime(f.g.gain.value, t); f.g.gain.linearRampToValueAtTime(0, t + 3);
+      novo.g.gain.setValueAtTime(0, t); novo.g.gain.linearRampToValueAtTime(nivel, t + 3);
+      this.deckAtivo = outroIdx; this.atual = novo; f.emendando = false;
+      clearTimeout(f.pausa); f.pausa = setTimeout(() => { if (this.atual !== f) f.el.pause(); }, 3300);
+    }).catch(() => { f.emendando = false; });
   }
   _aplicarAmbiente() {
     if (!this.ctx) return; const t = this.ctx.currentTime;
-    for (const [n, g] of this.camas) { g.gain.cancelScheduledValues(t); g.gain.setTargetAtTime(this.ambPedido[n] || 0, t, 0.5); }
-  }
-  _faixa(nome) {
-    let f = this.faixas.get(nome);
-    if (!f) {
-      const el = new window.Audio(`${base}musica/${SONS.musicas[nome].arquivo}`); el.loop = true; el.preload = 'auto';
-      f = { nome, el, g: null }; this.faixas.set(nome, f);
+    for (const [n, cama] of this.camas) {
+      const alvo = this.ligado ? (this.ambPedido[n] || 0) : 0;
+      cama.g.gain.cancelScheduledValues(t); cama.g.gain.setTargetAtTime(alvo, t, 0.5);
+      if (alvo > 0) {
+        clearTimeout(cama.desligar); cama.desligar = null;
+        this._ativarCama(n, cama);
+      } else if ((cama.fontes || (n !== 'fogo' && this.buffers.get(n) instanceof AudioBuffer)) && !cama.desligar) {
+        cama.desligar = setTimeout(() => {
+          cama.desligar = null;
+          if (!this.ligado || !(this.ambPedido[n] > 0)) this._desativarCama(n, cama);
+        }, this.ligado ? 3500 : 200);
+      }
     }
-    if (this.ctx && !f.g) { f.g = this.ctx.createGain(); f.g.gain.value = 0; this.ctx.createMediaElementSource(f.el).connect(f.g); f.g.connect(this.busMusica); }
-    return f;
+  }
+  /** Dois players fixos (A/B) atravessam o livro inteiro, evitando 8–9 decoders de áudio abertos no Safari/iOS. */
+  _deck(idx) {
+    let d = this.decks[idx];
+    if (!d) {
+      const el = new window.Audio(); el.loop = true; el.preload = 'auto';
+      const g = this.ctx.createGain(); g.gain.value = 0;
+      const fonte = this.ctx.createMediaElementSource(el); fonte.connect(g); g.connect(this.busMusica);
+      d = this.decks[idx] = { nome: null, arquivo: null, el, g, fonte, pausa: null, emendando: false };
+      this.faixas.set(`deck-${idx}`, d);
+    }
+    return d;
   }
   _tocarTrilha(nome) {
-    const f = this._faixa(nome); const t = this.ctx.currentTime; const antiga = this.atual;
-    if (antiga === f) return;
+    if (this.atual?.nome === nome) return;
+    const t = this.ctx.currentTime; const antiga = this.atual;
+    const proxIdx = antiga ? 1 - this.deckAtivo : 0;
+    const f = this._deck(proxIdx);
     if (antiga) {
+      antiga.emendando = false;
       antiga.g.gain.cancelScheduledValues(t); antiga.g.gain.setValueAtTime(antiga.g.gain.value, t); antiga.g.gain.linearRampToValueAtTime(0, t + FUSAO);
-      const el = antiga.el; clearTimeout(antiga.pausa); antiga.pausa = setTimeout(() => { if (this.atual !== antiga) el.pause(); }, (FUSAO + 0.2) * 1000);
+      clearTimeout(antiga.pausa); antiga.pausa = setTimeout(() => { if (this.atual !== antiga) antiga.el.pause(); }, (FUSAO + 0.2) * 1000);
     }
     clearTimeout(f.pausa);
-    f.g.gain.cancelScheduledValues(t); f.g.gain.setValueAtTime(f.g.gain.value, t); f.g.gain.linearRampToValueAtTime(db(SONS.musicas[nome].ganho_db), t + FUSAO);
-    this.atual = f;
-    if (!this.oculto) f.el.play().catch((e) => console.warn('música', nome, e.name));
+    const arquivo = SONS.musicas[nome].arquivo;
+    if (f.arquivo !== arquivo) { f.arquivo = arquivo; f.el.src = `${base}musica/${arquivo}`; } else { try { f.el.currentTime = 0; } catch { /* ainda carregando */ } }
+    f.nome = nome; f.emendando = false;
+    f.g.gain.cancelScheduledValues(t); f.g.gain.setValueAtTime(0, t); f.g.gain.linearRampToValueAtTime(db(SONS.musicas[nome].ganho_db), t + FUSAO);
+    this.deckAtivo = proxIdx; this.atual = f;
+    if (!this.oculto && this.ligado) f.el.play().catch((e) => console.warn('música', nome, e.name));
   }
   /** Troca de música numa virada da história. */
   trilha(nome) { this.pedida = nome; if (this.ctx) this._tocarTrilha(nome); }
@@ -157,7 +269,6 @@ export class Audio {
     this.trilha(i < 0 ? 'era-uma-vez' : TRILHA[i]);
     this.ambPedido = i < 0 ? {} : AMBIENTE[i]; this._aplicarAmbiente();
     if (this.ctx) this.envioEspaco.gain.setTargetAtTime(ESPACO[Math.max(i, 0)], this.ctx.currentTime, 0.5);
-    const prox = TRILHA[i + 1]; if (prox) this._faixa(prox);
   }
   /** A música cede lugar enquanto a cena age. */
   abaixar(seg) {
@@ -296,7 +407,31 @@ export class Audio {
     this.oculto = document.hidden && !this.narrando; if (!this.ctx) return;
     if (this.oculto) { this.ctx.suspend(); this.atual?.el.pause(); this.voz?.el.pause(); } else { this.ctx.resume().catch(() => {}); if (this.ligado) this.atual?.el.play().catch(() => {}); this._retomarVoz(true); }
   }
-  alternar() { this.ligado = !this.ligado; if (this.master) this.master.gain.setTargetAtTime(this.ligado && !this.interacao && !this.graficoPausado ? 1 : 0, this.ctx.currentTime, 0.04); return this.ligado; }
+  alternar() {
+    this.ligado = !this.ligado;
+    clearTimeout(this._suspenderMudo); this._suspenderMudo = null;
+    if (!this.ctx) return this.ligado;
+    if (this.ligado) {
+      if (!this.oculto && this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
+      if (this.atual && !this.oculto && this.atual.el.paused) this.atual.el.play().catch(() => {});
+      this._aplicarAmbiente();
+      this.master.gain.setTargetAtTime(!this.interacao && !this.graficoPausado ? 1 : 0, this.ctx.currentTime, 0.04);
+    } else {
+      const t = this.ctx.currentTime;
+      this.master.gain.cancelScheduledValues(t);
+      this.master.gain.setValueAtTime(this.master.gain.value, t);
+      this.master.gain.linearRampToValueAtTime(0, t + 0.08);
+      this._aplicarAmbiente();
+      // Com o som desligado e sem voz conduzindo a leitura, suspende o AudioContext e pausa a música para economizar bateria.
+      this._suspenderMudo = setTimeout(() => {
+        this._suspenderMudo = null;
+        if (this.ligado || this.interacao || this.voz || !this.ctx) return;
+        this.atual?.el.pause();
+        if (this.ctx.state === 'running') this.ctx.suspend().catch(() => {});
+      }, 220);
+    }
+    return this.ligado;
+  }
   /**
    * Um efeito. `pan` é a posição na página (-1 a 1), ou [de, até] quando o som atravessa a cena.
    * Toda repetição varia um pouco a altura e o volume: gravação igual repetida é o que mais denuncia o efeito.
@@ -304,7 +439,12 @@ export class Audio {
   tocar(nome, { vol = 1, taxa = 1, depois = 0, dur = 0, pan = 0, varia = 1 } = {}) {
     if (!this.ctx || !this.ligado) return;
     const b = this.buffers.get(nome);
-    if (!b) { this.fila.push({ nome, em: this.ctx.currentTime, op: { vol, taxa, depois, dur, pan, varia } }); return; }
+    if (!(b instanceof AudioBuffer)) {
+      this.fila.push({ nome, em: this.ctx.currentTime, op: { vol, taxa, depois, dur, pan, varia } });
+      if (b) this._decodificarSfx(nome);
+      return;
+    }
+    this._tocarLru(nome);
     const s = this.ctx.createBufferSource(); s.buffer = b;
     const rate = taxa * (1 + (Math.random() - 0.5) * 0.06 * varia); const nivel = vol * (1 + (Math.random() - 0.5) * 0.14 * varia);
     s.playbackRate.value = rate;
